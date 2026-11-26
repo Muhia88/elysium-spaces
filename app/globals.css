@@ -1,17 +1,319 @@
 @import "tailwindcss";
 
+/* ------------------------------------------------------------------ *
+ * Elysium Spaces — design tokens
+ * Stealth luxury: near-black ground, hairline rules, rose-gold accent,
+ * champagne data type, sharp corners, editorial serif display.
+ * ------------------------------------------------------------------ */
 @theme {
-  --color-elysium-black: #0a0a0a;
-  --color-elysium-charcoal: #121212;
-  --color-elysium-rosegold: #b76e79;
-  --color-elysium-rosegold-light: #c0828b;
-  --color-elysium-rosegold-dark: #a15c66;
+  /* Ground */
+  --color-void: #060606;
+  --color-ink: #0a0a0a;
+  --color-charcoal: #111111;
+  --color-panel: #151515;
+  --color-elev: #1b1b1b;
+
+  /* Ink (text) */
+  --color-bone: #ede8e2;
+  --color-ash: #a29c95;
+  --color-dim: #6e6963;
+  --color-faint: #46423e;
+
+  /* Rules */
+  --color-hair: rgba(255, 255, 255, 0.075);
+  --color-hair-strong: rgba(255, 255, 255, 0.16);
+
+  /* Accents */
+  --color-rosegold: #b76e79;
+  --color-rosegold-light: #c0828b;
+  --color-rosegold-dark: #a15c66;
+  --color-champagne: #c9ae86;
+  --color-signal: #6fa287;
+  --color-alert: #c2554f;
+
+  /* Type */
+  --font-sans: var(--font-grotesk), "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-display: var(--font-instrument), "Times New Roman", Georgia, serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, "SFMono-Regular", Menlo, monospace;
+
+  /* Motion */
+  --ease-luxe: cubic-bezier(0.16, 1, 0.3, 1);
+
+  --animate-marquee: marquee 42s linear infinite;
+  --animate-rise: rise 0.7s cubic-bezier(0.16, 1, 0.3, 1) both;
+  --animate-shimmer: shimmer 2.2s linear infinite;
+  --animate-pulse-ring: pulse-ring 2.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+
+  @keyframes marquee {
+    to {
+      transform: translateX(-50%);
+    }
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(18px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes shimmer {
+    from {
+      background-position: -200% 0;
+    }
+    to {
+      background-position: 200% 0;
+    }
+  }
+  @keyframes pulse-ring {
+    0% {
+      transform: scale(0.85);
+      opacity: 0.9;
+    }
+    70% {
+      transform: scale(2.1);
+      opacity: 0;
+    }
+    100% {
+      opacity: 0;
+    }
+  }
 }
 
 @layer base {
+  * {
+    border-color: var(--color-hair);
+  }
+  html {
+    background: var(--color-void);
+    -webkit-tap-highlight-color: transparent;
+    scroll-behavior: smooth;
+  }
   body {
-    background-color: var(--color-elysium-black);
-    color: white;
-    font-family: var(--font-sans), sans-serif;
+    background-color: var(--color-void);
+    color: var(--color-bone);
+    font-family: var(--font-sans);
+    font-feature-settings: "ss01", "cv01", "tnum";
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    overscroll-behavior: none;
+  }
+  h1,
+  h2,
+  h3 {
+    font-weight: 400;
+    letter-spacing: -0.02em;
+  }
+  ::selection {
+    background: var(--color-rosegold);
+    color: #0a0a0a;
+  }
+  :focus-visible {
+    outline: 1px solid var(--color-rosegold);
+    outline-offset: 2px;
+  }
+  input,
+  select,
+  textarea,
+  button {
+    font: inherit;
+    color: inherit;
+  }
+  input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+    cursor: pointer;
+  }
+  input[type="range"]::-webkit-slider-runnable-track {
+    height: 2px;
+    background: rgba(255, 255, 255, 0.14);
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 12px;
+    height: 12px;
+    margin-top: -5px;
+    border-radius: 999px;
+    background: var(--color-rosegold);
+    box-shadow: 0 0 0 4px rgba(183, 110, 121, 0.16);
+  }
+  input[type="range"]::-moz-range-track {
+    height: 2px;
+    background: rgba(255, 255, 255, 0.14);
+  }
+  input[type="range"]::-moz-range-thumb {
+    width: 12px;
+    height: 12px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--color-rosegold);
+  }
+  ::-webkit-scrollbar {
+    width: 9px;
+    height: 9px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #0a0a0a;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #2a2a2a;
+    border: 2px solid #0a0a0a;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #3d3d3d;
   }
 }
+
+@layer components {
+  /* Editorial display headings */
+  .display {
+    font-family: var(--font-display);
+    font-weight: 400;
+    letter-spacing: -0.025em;
+    line-height: 0.98;
+  }
+  /* Micro all-caps label */
+  .eyebrow {
+    font-size: 10px;
+    line-height: 1.1;
+    letter-spacing: 0.28em;
+    text-transform: uppercase;
+    color: var(--color-dim);
+  }
+  /* Tabular numerals for specs / prices */
+  .num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+  }
+  /* Frosted instrument panel */
+  .panel {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.012));
+    border: 1px solid var(--color-hair);
+    backdrop-filter: blur(14px) saturate(120%);
+  }
+  .panel-solid {
+    background: #121212;
+    border: 1px solid var(--color-hair);
+  }
+  .hair-t {
+    box-shadow: inset 0 1px 0 var(--color-hair);
+  }
+  .hair-b {
+    box-shadow: inset 0 -1px 0 var(--color-hair);
+  }
+  .gold-text {
+    background: linear-gradient(100deg, #c0828b 0%, #e6b8b0 38%, #b76e79 62%, #8f5560 100%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  /* Film grain keeps large black areas from banding */
+  .grain::after {
+    content: "";
+    position: fixed;
+    inset: -50%;
+    z-index: 100;
+    pointer-events: none;
+    opacity: 0.03;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+  .vignette::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(ellipse at center, transparent 52%, rgba(0, 0, 0, 0.62) 100%);
+  }
+  .scrollbar-hide {
+    scrollbar-width: none;
+  }
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;
+  }
+  .skeleton {
+    background: linear-gradient(90deg, #161616 25%, #202020 50%, #161616 75%);
+    background-size: 200% 100%;
+    animation: var(--animate-shimmer);
+  }
+  .link-underline {
+    position: relative;
+  }
+  .link-underline::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    bottom: -3px;
+    height: 1px;
+    width: 100%;
+    background: currentColor;
+    transform: scaleX(0);
+    transform-origin: left;
+    transition: transform 0.5s var(--ease-luxe);
+  }
+  .link-underline:hover::after {
+    transform: scaleX(1);
+  }
+  /* 3D viewport ground: kills the flat-black void behind the model */
+  .stage {
+    background:
+      radial-gradient(78% 58% at 50% 82%, #171512 0%, #0b0b0b 52%, #060606 100%),
+      #060606;
+  }
+  .stage-day {
+    background:
+      radial-gradient(72% 52% at 50% 88%, #23201b 0%, #101010 55%, #08080a 100%),
+      #08080a;
+  }
+  /* Hairline on one edge only — pairs with .panel in instrument chrome */
+  .hair-r {
+    box-shadow: inset -1px 0 0 var(--color-hair);
+  }
+  .hair-l {
+    box-shadow: inset 1px 0 0 var(--color-hair);
+  }
+  /* Blueprint grid for plan canvases and empty states */
+  .blueprint {
+    background-image:
+      linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+    background-size: 28px 28px;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--color-hair);
+    padding: 3px 8px;
+    font-size: 9px;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--color-ash);
+  }
+  /* Soft top/bottom fade for scroll rails */
+  .fade-y {
+    mask-image: linear-gradient(180deg, transparent, #000 12%, #000 88%, transparent);
+  }
+  .fade-x {
+    mask-image: linear-gradient(90deg, transparent, #000 6%, #000 94%, transparent);
+  }
+  .drag-none {
+    -webkit-user-drag: none;
+    user-select: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
