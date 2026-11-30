@@ -9,7 +9,8 @@ import { CATALOG_BY_ID } from "@/lib/engine/catalog";
 import { compileScene } from "@/lib/engine/compile";
 import { shapePoints, pointInPoly } from "@/lib/geo/polygon";
 import { paletteOf } from "@/lib/scene/palette";
-import { decodeScene, encodeScene, saveScene } from "@/lib/scene/persistence";
+import { encodeScene, saveScene } from "@/lib/scene/persistence";
+import { resolveInitialSession } from "@/lib/scene/session";
 import { uid } from "@/lib/scene/id";
 import {
   QUALITY_PROFILES,
@@ -28,7 +29,7 @@ import { StudioCameraBar } from "./CameraBar";
 import { Drawer } from "@/components/ui/Overlay";
 import { Badge, Spinner } from "@/components/ui/Primitives";
 import { useToastStore } from "@/lib/ui/toast";
-import type { Vec3 } from "@/lib/schema/scene";
+import type { SceneDocument, Vec3 } from "@/lib/schema/scene";
 
 const StudioCanvas = dynamic(() => import("./StudioCanvas"), {
   ssr: false,
@@ -93,6 +94,7 @@ export function Studio() {
   const [debug, setDebug] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState(0);
+  const [restorable, setRestorable] = useState<SceneDocument | null>(null);
   const [activeStopId, setActiveStopId] = useState<string | null>(null);
   const [stopTrigger, setStopTrigger] = useState(0);
 
@@ -112,21 +114,43 @@ export function Studio() {
     [qualityOverride, detectedTier, devicePixelRatio]
   );
 
-  /* A shared document arrives in the URL hash; nothing is uploaded. */
+  /* Resolve #doc= share link first, otherwise surface any saved IndexedDB session. */
   useEffect(() => {
-    const raw = window.location.hash.replace(/^#/, "");
-    if (!raw) return;
-    const token = new URLSearchParams(raw).get("doc");
-    if (!token) return;
-    const decoded = decodeScene(token);
-    if (decoded) {
-      load(decoded);
-      setSavedAt(0);
-      push({ title: "Shared scene loaded", body: decoded.name, kind: "success" });
-    } else {
-      push({ title: "That share link is not a valid scene", kind: "error" });
-    }
+    let cancelled = false;
+    void resolveInitialSession({ hash: window.location.hash }).then((result) => {
+      if (cancelled) return;
+      if (result.shareStatus === "loaded" && result.sharedDoc) {
+        load(result.sharedDoc);
+        setSavedAt(0);
+        setRestorable(null);
+        push({ title: "Shared scene loaded", body: result.sharedDoc.name, kind: "success" });
+        return;
+      }
+      if (result.shareStatus === "invalid") {
+        push({ title: "That share link is not a valid scene", kind: "error" });
+      }
+      if (result.restorable) {
+        setRestorable(result.restorable);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [load, push]);
+
+  const handleRestoreSession = useCallback(() => {
+    if (!restorable) return;
+    load(restorable);
+    select(null);
+    setSavedAt(restorable.updatedAt);
+    setRestorable(null);
+    push({ title: "Last session restored", body: restorable.name, kind: "success" });
+  }, [restorable, load, select, push]);
+
+  const handleStartFresh = useCallback(() => {
+    setRestorable(null);
+    push({ title: "Started fresh residence", kind: "default" });
+  }, [push]);
 
   /* A rejected command is always surfaced, never swallowed. */
   useEffect(() => {
@@ -394,7 +418,7 @@ export function Studio() {
             </div>
           )}
 
-          <div className="absolute left-3 top-3 z-20 flex flex-wrap items-center gap-1.5">
+          <div className="absolute left-3 top-3 z-20 flex max-w-[calc(100%-96px)] flex-wrap items-center gap-1.5 lg:max-w-none">
             {stats ? (
               <div className="pointer-events-none flex items-center gap-2 border border-hair bg-[#0a0a0a]/72 px-2 py-1 text-[9px] uppercase tracking-[0.14em] text-dim backdrop-blur">
                 <span className="num">{stats.buffers} buffers</span>
@@ -448,8 +472,47 @@ export function Studio() {
             </button>
           </div>
 
+          {restorable && !placingLabel ? (
+            <div className="pointer-events-none absolute inset-x-0 top-[96px] z-30 flex justify-center px-3 lg:top-14">
+              <div
+                role="region"
+                aria-label="Saved session prompt"
+                className="pointer-events-auto flex w-full max-w-[520px] flex-col gap-2.5 rounded-[2px] border border-[#A9814C]/55 bg-[#10141A]/95 px-3.5 py-3 text-[#F6F3EC] backdrop-blur-md sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="min-w-0">
+                  <p className="text-[10px] uppercase tracking-[0.18em] text-[#A9814C]">
+                    Saved session found
+                  </p>
+                  <p className="mt-0.5 truncate text-[12px] text-[#E7E0D2]">
+                    {restorable.name} · saved{" "}
+                    {new Date(restorable.updatedAt).toLocaleDateString(undefined, {
+                      month: "short",
+                      day: "numeric",
+                    })}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleRestoreSession}
+                    className="rounded-[2px] border border-[#A9814C] bg-[#A9814C]/20 px-2.5 py-1.5 text-[9px] uppercase tracking-[0.18em] text-[#F6F3EC] transition-colors hover:bg-[#A9814C]/35"
+                  >
+                    Restore last session
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleStartFresh}
+                    className="rounded-[2px] border border-white/15 px-2.5 py-1.5 text-[9px] uppercase tracking-[0.18em] text-[#E7E0D2]/80 transition-colors hover:border-white/35 hover:text-[#F6F3EC]"
+                  >
+                    Start fresh
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           {placingLabel ? (
-            <div className="absolute inset-x-0 top-14 z-20 flex justify-center px-3">
+            <div className="absolute inset-x-0 top-[96px] z-20 flex justify-center px-3 lg:top-14">
               <div className="flex items-center gap-3 border border-rosegold/50 bg-[#0b0a09]/92 px-3 py-2 backdrop-blur">
                 <span className="text-[10px] uppercase tracking-[0.18em] text-bone">
                   Tap the floor to place {placingLabel}

@@ -25,19 +25,27 @@ Walk through a property before it is built. Elysium Spaces turns a residence int
 | Script | Command | Purpose |
 |---|---|---|
 | `npm run dev` | `next dev -p 3000 -H 0.0.0.0` | Start Next.js dev server on port 3000 |
-| `npm run build` | `next build` | Create production standalone build |
+| `npm run build` | `node scripts/build.mjs` | Clear stale `.next` dev artifacts, force `NODE_ENV=production`, and run `next build` |
 | `npm start` | `next start` | Run production server |
 | `npm run lint` | `eslint .` | Run ESLint 9 flat config (`eslint.config.mjs`) |
 | `npm run typecheck` | `tsc --noEmit` | Run strict TypeScript typechecking |
 | `npm test` | `vitest run` | Run Vitest unit tests |
 
+> **Why `scripts/build.mjs`?** Shells or containers that export `NODE_ENV=development` (or leave partial `next dev` output inside `.next/`) cause Next.js 15 `next build` to fail with `Invariant: no direct app page entry found for /_not-found`. `scripts/build.mjs` logs when a non-production `NODE_ENV` is overridden, cleans `.next/`, and invokes `next build` with `NODE_ENV=production`.
+
+## Preview Deployment (Vercel)
+
+1. Connect the repository in Vercel (`vercel.json` pins `framework: "nextjs"`, `installCommand: "npm ci"`, `buildCommand: "npm run build"`, and security headers).
+2. `next.config.ts` disables `output: "standalone"` automatically when `VERCEL` is set by the platform.
+3. Never commit `.env*` files or `.vercel` (both are gitignored).
+4. Once deployed, open `https://<your-preview-url>/studio?debug` on laptop and phone to capture real hardware baseline metrics.
+
 ## Environment Variables
 
 See `.env.example` for the complete list:
 
-- `GEMINI_API_KEY` *(server-only, optional)* — Used by `/api/reconstruct` (`gemini-2.5-flash`) for photograph-to-plan reading. Never shipped to the client bundle.
-- `NEXT_PUBLIC_APP_URL` *(public, optional)* — Canonical origin for `metadataBase` in `app/layout.tsx` (defaults to `https://elysiumspaces.com`).
-- `EXPLABS_API_KEY` *(server-only, legacy)* — Used only by the prototype `/api/experiential` test route.
+- `GEMINI_API_KEY` *(server-only, optional)* — Used by `/api/reconstruct` (`gemini-2.5-flash`) for photograph-to-plan reading. Never shipped to the client bundle. Not required to run `/`, `/[slug]`, or `/studio?debug`.
+- `NEXT_PUBLIC_APP_URL` *(public, optional)* — Canonical origin for `metadataBase` in `app/layout.tsx` (defaults to `https://elysiumspaces.com`). Set to the Vercel deployment URL on previews if OpenGraph tags should point to the preview host.
 
 ## Architecture Notes
 

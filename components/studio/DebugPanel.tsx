@@ -77,7 +77,7 @@ export function DebugPanel({
   return (
     <aside
       aria-label="Performance diagnostics"
-      className="pointer-events-none absolute bottom-20 left-3 z-30 w-[236px] rounded-[2px] border border-[#A9814C]/40 bg-[#10141A]/90 px-3 py-2.5 text-[10px] text-[#F6F3EC] backdrop-blur-md"
+      className="pointer-events-none absolute bottom-[136px] left-3 z-30 w-[236px] rounded-[2px] border border-[#A9814C]/40 bg-[#10141A]/90 px-3 py-2.5 text-[10px] text-[#F6F3EC] backdrop-blur-md sm:bottom-[72px]"
     >
       <div className="mb-2 flex items-center justify-between border-b border-white/10 pb-1.5">
         <span className="uppercase tracking-[0.2em] text-[#A9814C]">Perf Debug</span>

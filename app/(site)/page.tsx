@@ -4,6 +4,7 @@ import { ArrowUpRight, Box, Camera, Sparkles } from "lucide-react";
 import { Badge, Eyebrow, Hairline, Panel, Stat } from "@/components/ui/Primitives";
 import { ButtonLink } from "@/components/ui/Button";
 import { Reveal, RevealLine } from "@/components/ui/Reveal";
+import { getStarterShowcaseStats } from "@/lib/scene/showcase";
 
 export const metadata: Metadata = {
   title: "Walk through it before it's built",
@@ -42,12 +43,14 @@ const WAYS = [
 ];
 
 export default function HomePage() {
+  const starterStats = getStarterShowcaseStats();
+
   return (
     <>
       {/* ── Hero ─────────────────────────────────────────────────────────── */}
       <section className="relative overflow-hidden border-b border-hair">
         <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(120%_80%_at_70%_-10%,rgba(183,110,121,0.16),transparent_60%)]" />
-        <div className="relative mx-auto grid max-w-[1240px] gap-12 px-5 pb-16 pt-16 md:px-8 md:pb-24 md:pt-24 lg:grid-cols-[1.15fr_0.85fr] lg:gap-16">
+        <div className="relative mx-auto grid max-w-[1240px] gap-12 px-5 pb-16 pt-12 md:px-8 md:pb-24 md:pt-20 lg:grid-cols-[1.15fr_0.85fr] lg:gap-16">
           <div>
             <Reveal>
               <Eyebrow>Elysium Spaces · Spatial property platform</Eyebrow>
@@ -91,7 +94,7 @@ export default function HomePage() {
                 <Eyebrow>Starter residence</Eyebrow>
                 <Badge tone="rose">Open now</Badge>
               </div>
-              <h2 className="display mt-3 text-[26px] leading-tight">Penthouse VII</h2>
+              <h2 className="display mt-3 text-[26px] leading-tight">{starterStats.name}</h2>
               <p className="mt-2 text-[12px] leading-relaxed text-dim">
                 A furnished one-level apartment on a private lot: living, kitchen,
                 bedroom suite, hall and terrace. Authored entirely in the scene
@@ -100,10 +103,10 @@ export default function HomePage() {
 
               <dl className="mt-5 grid grid-cols-2 gap-x-4 gap-y-3 border-t border-hair pt-5">
                 {[
-                  ["Rooms", "6"],
-                  ["Openings", "6 placed"],
-                  ["Objects", "30"],
-                  ["Camera stops", "7"],
+                  ["Rooms", String(starterStats.rooms)],
+                  ["Openings", `${starterStats.openingsPlaced} placed`],
+                  ["Objects", String(starterStats.objects)],
+                  ["Camera stops", String(starterStats.cameraStops)],
                 ].map(([label, value]) => (
                   <div key={label} className="flex items-baseline justify-between gap-2">
                     <dt className="text-[10px] uppercase tracking-[0.18em] text-dim">{label}</dt>
