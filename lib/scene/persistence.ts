@@ -1,6 +1,6 @@
 import { get, set, del } from "idb-keyval";
-import { compressToEncodedURIComponent, decompressFromEncodedURIComponent } from "lz-string";
-import { parseScene, SceneDocument } from "@/lib/schema/scene";
+import { parseScene, type SceneDocument } from "@/lib/scene/schema";
+import { decodeSceneToken, encodeSceneToken } from "./serialize";
 
 /**
  * Persistence.
@@ -62,17 +62,7 @@ export async function listScenes(): Promise<SceneDocument[]> {
 }
 
 /** Compress a document into a URL-safe share token. */
-export function encodeScene(doc: SceneDocument): string {
-  return compressToEncodedURIComponent(JSON.stringify(doc));
-}
+export const encodeScene = encodeSceneToken;
 
 /** Reverse `encodeScene`. Returns null for anything that is not a valid scene. */
-export function decodeScene(token: string): SceneDocument | null {
-  try {
-    const json = decompressFromEncodedURIComponent(token);
-    if (!json) return null;
-    return parseScene(JSON.parse(json));
-  } catch {
-    return null;
-  }
-}
+export const decodeScene = decodeSceneToken;

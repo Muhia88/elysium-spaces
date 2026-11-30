@@ -1,45 +1,65 @@
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { OrbitControls } from "@react-three/drei";
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
-import { buildingBounds, compileScene, disposeCompiled } from "@/lib/engine/compile";
+import { buildingBounds, compileScene, type CompiledLight, type CompiledScene } from "@/lib/engine/compile";
 import { dimensionsFor } from "@/lib/engine/catalog";
+import {
+  QUALITY_PROFILES,
+  type QualityProfile,
+} from "@/lib/engine/quality";
+import {
+  buildWalkBounds,
+  buildWalkColliders,
+  computeHotspotNodes,
+  GLIDE_DURATION_MS,
+  easeInOutCubic,
+  type HotspotNode,
+} from "@/lib/engine/walk";
 import { shapePoints } from "@/lib/geo/polygon";
-import { getMaterial } from "@/lib/materials/lab";
-import type { CompiledScene, CompiledLight } from "@/lib/engine/compile";
+import { disposeMaterials, hydrateMaterialTextures } from "@/lib/materials/lab";
 import type { CameraStop, Level, Room, SceneDocument, SceneObject, TimeOfDay, Vec3 } from "@/lib/schema/scene";
+import { CrossfadeArchitecture } from "./CrossfadeArchitecture";
+import { DebugPanel, PerfProbe, type LoadStage, type PerfMetrics } from "./DebugPanel";
+import { HotspotRings } from "./HotspotRings";
+import { WalkController, type WalkGlideRequest } from "./WalkController";
 
 /**
  * The Studio viewport.
  *
  * One rule drives the whole file: the document is the only input. `compileScene`
  * turns it into merged, world-space buffers; this component dresses them with
- * procedural materials, adds a light rig and picking proxies, and never mutates
- * the document itself. Every edit is reported upwards as a callback so the store
- * can run it through the command layer.
+ * progressive procedural materials, adds a light rig and picking proxies, and
+ * never mutates the document itself. Every edit is reported upwards as a
+ * callback so the store can run it through the command layer.
  *
- * Mobile budget: no HDR downloads, capped DPR, one shadow caster, at most a
- * handful of point lights, and every pickable thing is a cheap proxy rather than
- * a raycast against the merged architecture.
+ * Budget & progressive loading:
+ * - Stage 1 (poster): blurred architectural dusk backdrop paints immediately.
+ * - Stage 2 (geometry): scene compiles and renders with untextured PBR bases.
+ * - Stage 3 (textures): procedural CanvasTextures hydrate frame-by-frame.
+ * - DPR capped at <= 2, real-time shadows disabled on low tier, zero-GC frames.
  */
 
 export type StudioViewMode = "design" | "tour";
-export type Quality = "low" | "high";
+export type Quality = "low" | "medium" | "high";
 
 export type StudioCanvasProps = {
   doc: SceneDocument;
   mode: StudioViewMode;
-  quality: Quality;
+  qualityProfile: QualityProfile & { effectiveDpr: number };
   reduceMotion: boolean;
   selectedId: string | null;
   activeStopId: string | null;
+  stopTrigger: number;
   /** Catalog def armed for placement, or null. */
   placingDef: string | null;
+  debug: boolean;
   onSelect: (id: string | null) => void;
   onPlace: (def: string, position: Vec3) => void;
+  onActiveStopChange: (stopId: string | null) => void;
 };
 
 /* ── Light rig ─────────────────────────────────────────────────────────────── */
@@ -65,22 +85,24 @@ function capLights(lights: CompiledLight[], max: number): CompiledLight[] {
 function LightRig({
   doc,
   compiled,
-  quality,
+  qualityProfile,
 }: {
   doc: SceneDocument;
   compiled: CompiledScene;
-  quality: Quality;
+  qualityProfile: QualityProfile;
 }) {
   const sky = SKIES[doc.lighting.time] ?? SKIES.golden;
   const bounds = useMemo(() => buildingBounds(doc), [doc]);
   const span = Math.max(24, bounds.size[0] + bounds.size[1]);
   const centre: Vec3 = [bounds.center[0], 0, bounds.center[1]];
   const lights = useMemo(
-    () => capLights(compiled.lights, quality === "low" ? 5 : 10),
-    [compiled.lights, quality]
+    () => capLights(compiled.lights, qualityProfile.maxPointLights),
+    [compiled.lights, qualityProfile.maxPointLights]
   );
 
   const shadowSize = span * 1.4;
+  const shadowsEnabled = qualityProfile.shadows && doc.lighting.shadows;
+  const mapRes = Math.max(512, qualityProfile.shadowMapSize || 512);
 
   return (
     <>
@@ -91,8 +113,8 @@ function LightRig({
         position={[centre[0] + span * 0.7, span * 0.9, centre[2] + span * 0.55]}
         color={sky.sun}
         intensity={sky.sunIntensity * (1 - doc.lighting.interiorMix * 0.35)}
-        castShadow={doc.lighting.shadows}
-        shadow-mapSize={[quality === "low" ? 1024 : 2048, quality === "low" ? 1024 : 2048]}
+        castShadow={shadowsEnabled}
+        shadow-mapSize={[mapRes, mapRes]}
         shadow-bias={-0.0006}
         shadow-normalBias={0.025}
         shadow-camera-left={-shadowSize}
@@ -103,7 +125,6 @@ function LightRig({
         shadow-camera-far={span * 4}
       />
 
-      {/* The compiler reports the fixtures the document actually places. */}
       {lights.map((light, i) => (
         <pointLight
           key={`${light.sourceId}-${i}`}
@@ -120,11 +141,6 @@ function LightRig({
 
 /* ── Environment ───────────────────────────────────────────────────────────── */
 
-/**
- * Reflections come from a procedural room, not a downloaded HDR. This is the
- * single biggest load-time honesty win: nothing leaves the device to make glass
- * and brass look right.
- */
 function ProceduralEnvironment() {
   const gl = useThree((state) => state.gl);
   const scene = useThree((state) => state.scene);
@@ -152,42 +168,7 @@ function ProceduralEnvironment() {
   return null;
 }
 
-/* ── Compiled buffers ──────────────────────────────────────────────────────── */
-
-const skipRaycast = () => undefined;
-
-function CompiledArchitecture({ doc, mode }: { doc: SceneDocument; mode: StudioViewMode }) {
-  const compiled = useMemo(() => compileScene(doc), [doc]);
-  const previous = useRef<CompiledScene | null>(null);
-
-  // Dispose the previous buffer set once the new one is committed. The first
-  // effect run must not dispose the set it just rendered (StrictMode).
-  useEffect(() => {
-    const old = previous.current;
-    previous.current = compiled;
-    if (old && old !== compiled) disposeCompiled(old);
-  }, [compiled]);
-
-  // Design mode is a plan view: the lid comes off so the rooms are reachable.
-  const entries = mode === "design" ? compiled.geometries.filter((entry) => entry.layer !== "roof") : compiled.geometries;
-
-  return (
-    <group>
-      {entries.map((entry, index) => (
-        <mesh
-          key={`${entry.materialId}-${index}`}
-          geometry={entry.geometry}
-          material={getMaterial(entry.material)}
-          castShadow={entry.role === "opaque"}
-          receiveShadow={entry.role === "opaque"}
-          raycast={skipRaycast}
-        />
-      ))}
-    </group>
-  );
-}
-
-/* ── Picking ───────────────────────────────────────────────────────────────── */
+/* ── Picking (Design mode only) ────────────────────────────────────────────── */
 
 function ObjectProxy({
   object,
@@ -199,10 +180,18 @@ function ObjectProxy({
   onSelect: (id: string) => void;
 }) {
   const dims = dimensionsFor(object);
-  const outline = useMemo(
-    () => new THREE.EdgesGeometry(new THREE.BoxGeometry(dims.w * 1.03, dims.h * 1.03, dims.d * 1.03)),
-    [dims.w, dims.h, dims.d]
-  );
+  const outline = useMemo(() => {
+    const box = new THREE.BoxGeometry(dims.w * 1.03, dims.h * 1.03, dims.d * 1.03);
+    const edges = new THREE.EdgesGeometry(box);
+    box.dispose();
+    return edges;
+  }, [dims.w, dims.h, dims.d]);
+
+  useEffect(() => {
+    return () => {
+      outline.dispose();
+    };
+  }, [outline]);
 
   return (
     <group
@@ -220,7 +209,7 @@ function ObjectProxy({
       </mesh>
       {selected ? (
         <lineSegments geometry={outline}>
-          <lineBasicMaterial color="#c0828b" transparent opacity={0.9} />
+          <lineBasicMaterial color="#A9814C" transparent opacity={0.92} />
         </lineSegments>
       ) : null}
     </group>
@@ -244,6 +233,12 @@ function RoomPad({
     geo.rotateX(Math.PI / 2);
     return geo;
   }, [room.shape]);
+
+  useEffect(() => {
+    return () => {
+      geometry?.dispose();
+    };
+  }, [geometry]);
 
   if (!geometry) return null;
 
@@ -317,60 +312,45 @@ function PickingLayer({
   );
 }
 
-/* ── Camera ────────────────────────────────────────────────────────────────── */
+/* ── Design mode camera framing ────────────────────────────────────────────── */
 
 type OrbitHandle = {
   target: THREE.Vector3;
   update: () => void;
 };
 
-/**
- * Moves the camera to a stop, or frames the building in design mode. Reduced
- * motion turns the glide into a cut.
- */
-function CameraDirector({
+function DesignCameraDirector({
   doc,
-  mode,
-  activeStopId,
+  active,
   reduceMotion,
   controls,
 }: {
   doc: SceneDocument;
-  mode: StudioViewMode;
-  activeStopId: string | null;
+  active: boolean;
   reduceMotion: boolean;
   controls: React.RefObject<OrbitHandle | null>;
 }) {
   const camera = useThree((state) => state.camera);
   const bounds = useMemo(() => buildingBounds(doc), [doc]);
+  const fromPos = useRef(new THREE.Vector3());
+  const fromLook = useRef(new THREE.Vector3());
   const goal = useRef(new THREE.Vector3());
   const look = useRef(new THREE.Vector3());
+  const startMs = useRef(0);
   const animating = useRef(false);
 
-  const stop: CameraStop | null = useMemo(
-    () => doc.camera.stops.find((entry) => entry.id === activeStopId) ?? doc.camera.stops[0] ?? null,
-    [doc.camera.stops, activeStopId]
-  );
-
-  // The document is re-parsed on every edit, so stop/bounds identities change
-  // even when the camera has no business moving. Keep them in refs and key the
-  // effect on the stop id instead, or every furniture drag would yank the view.
-  const stopRef = useRef(stop);
-  stopRef.current = stop;
   const boundsRef = useRef(bounds);
   boundsRef.current = bounds;
 
   useEffect(() => {
-    const current = stopRef.current;
-    const frame = boundsRef.current;
-    if (mode === "tour" && current) {
-      goal.current.set(current.position[0], current.position[1], current.position[2]);
-      look.current.set(current.look[0], current.look[1], current.look[2]);
-    } else {
-      const span = Math.max(12, Math.max(frame.size[0], frame.size[1]));
-      goal.current.set(frame.center[0] + span * 0.85, span * 1.0, frame.center[1] + span * 1.15);
-      look.current.set(frame.center[0], 0.8, frame.center[1]);
+    if (!active) {
+      animating.current = false;
+      return;
     }
+    const frame = boundsRef.current;
+    const span = Math.max(12, Math.max(frame.size[0], frame.size[1]));
+    goal.current.set(frame.center[0] + span * 0.85, span * 1.0, frame.center[1] + span * 1.15);
+    look.current.set(frame.center[0], 0.8, frame.center[1]);
 
     if (reduceMotion) {
       camera.position.copy(goal.current);
@@ -378,27 +358,32 @@ function CameraDirector({
       if (handle) {
         handle.target.copy(look.current);
         handle.update();
+      } else {
+        camera.lookAt(look.current);
       }
       animating.current = false;
     } else {
+      fromPos.current.copy(camera.position);
+      if (controls.current) fromLook.current.copy(controls.current.target);
+      else fromLook.current.copy(look.current);
+      startMs.current = performance.now();
       animating.current = true;
     }
-  }, [mode, stop?.id, reduceMotion, camera, controls]);
+  }, [active, reduceMotion, camera, controls]);
 
-  useFrame((_, delta) => {
-    if (!animating.current) return;
+  useFrame(() => {
+    if (!active || !animating.current) return;
+    const t = Math.min(1, (performance.now() - startMs.current) / GLIDE_DURATION_MS);
+    const eased = easeInOutCubic(t);
+    camera.position.lerpVectors(fromPos.current, goal.current, eased);
     const handle = controls.current;
-    // Frame-rate independent damping: a stop takes about 0.7 s whether the
-    // device renders at 15 fps or 120. A fixed per-frame lerp crawls on phones.
-    const t = 1 - Math.exp(-Math.min(delta, 0.1) * 6.5);
-    camera.position.lerp(goal.current, t);
     if (handle) {
-      handle.target.lerp(look.current, t);
+      handle.target.lerpVectors(fromLook.current, look.current, eased);
       handle.update();
     } else {
       camera.lookAt(look.current);
     }
-    if (camera.position.distanceTo(goal.current) < 0.03) {
+    if (t >= 1) {
       camera.position.copy(goal.current);
       animating.current = false;
     }
@@ -407,32 +392,113 @@ function CameraDirector({
   return null;
 }
 
-/* ── Scene ─────────────────────────────────────────────────────────────────── */
+/* ── Scene contents ────────────────────────────────────────────────────────── */
 
 function SceneContents({
   doc,
+  compiled,
   mode,
-  quality,
+  qualityProfile,
   reduceMotion,
   selectedId,
   activeStopId,
+  stopTrigger,
   placingDef,
+  debug,
+  textureEpoch,
   onSelect,
   onPlace,
-}: StudioCanvasProps) {
-  const compiled = useMemo(() => compileScene(doc), [doc]);
+  onActiveStopChange,
+  onPerfSample,
+}: {
+  doc: SceneDocument;
+  compiled: CompiledScene;
+  mode: StudioViewMode;
+  qualityProfile: QualityProfile;
+  reduceMotion: boolean;
+  selectedId: string | null;
+  activeStopId: string | null;
+  stopTrigger: number;
+  placingDef: string | null;
+  debug: boolean;
+  textureEpoch: number;
+  onSelect: (id: string | null) => void;
+  onPlace: (def: string, position: Vec3) => void;
+  onActiveStopChange: (stopId: string | null) => void;
+  onPerfSample: (metrics: PerfMetrics) => void;
+}) {
   const controls = useRef<React.ComponentRef<typeof OrbitControls>>(null);
   const sky = SKIES[doc.lighting.time] ?? SKIES.golden;
   const bounds = useMemo(() => buildingBounds(doc), [doc]);
   const span = Math.max(16, Math.max(bounds.size[0], bounds.size[1]) * 2.2);
+
+  const floorElevation = doc.levels[0]?.elevation ?? 0;
+  const colliders = useMemo(() => buildWalkColliders(doc, doc.levels[0]?.id), [doc]);
+  const walkBounds = useMemo(() => buildWalkBounds(doc), [doc]);
+  const hotspotNodes = useMemo(() => computeHotspotNodes(doc, doc.levels[0]?.id), [doc]);
+
+  const activeStop: CameraStop | null = useMemo(
+    () => doc.camera.stops.find((entry) => entry.id === activeStopId) ?? doc.camera.stops[0] ?? null,
+    [doc.camera.stops, activeStopId]
+  );
+
+  const [glideRequest, setGlideRequest] = useState<WalkGlideRequest | null>(null);
+  const [pulseTarget, setPulseTarget] = useState<Vec3 | null>(null);
+  const glideCounterRef = useRef(0);
+
+  // Re-trigger glide when user explicitly clicks a stop in CameraBar even if already selected
+  const lastStopTriggerRef = useRef(stopTrigger);
+  useEffect(() => {
+    if (stopTrigger === lastStopTriggerRef.current) return;
+    lastStopTriggerRef.current = stopTrigger;
+    if (mode !== "tour" || !activeStop) return;
+    glideCounterRef.current += 1;
+    setGlideRequest({
+      id: glideCounterRef.current,
+      position: activeStop.position,
+      look: activeStop.look,
+      preserveOrientation: false,
+    });
+  }, [stopTrigger, mode, activeStop]);
+
+  const handleSelectHotspot = useCallback(
+    (node: HotspotNode) => {
+      glideCounterRef.current += 1;
+      setPulseTarget(node.position);
+      setGlideRequest({
+        id: glideCounterRef.current,
+        position: node.position,
+        look: node.look,
+        preserveOrientation: !node.look,
+      });
+      if (node.stopId) onActiveStopChange(node.stopId);
+    },
+    [onActiveStopChange]
+  );
+
+  const handleFloorTravel = useCallback((point: Vec3) => {
+    glideCounterRef.current += 1;
+    setPulseTarget(point);
+    setGlideRequest({
+      id: glideCounterRef.current,
+      position: point,
+      preserveOrientation: true,
+    });
+  }, []);
 
   return (
     <>
       <color attach="background" args={[sky.sky]} />
       <fogExp2 attach="fog" args={[sky.sky, Math.max(0.002, doc.lighting.fog * 0.01)]} />
       <ProceduralEnvironment />
-      <LightRig doc={doc} compiled={compiled} quality={quality} />
-      <CompiledArchitecture doc={doc} mode={mode} />
+      <LightRig doc={doc} compiled={compiled} qualityProfile={qualityProfile} />
+      <CrossfadeArchitecture
+        compiled={compiled}
+        mode={mode}
+        reduceMotion={reduceMotion}
+        textureEpoch={textureEpoch}
+      />
+
       <PickingLayer
         doc={doc}
         mode={mode}
@@ -442,51 +508,226 @@ function SceneContents({
         onPlace={onPlace}
       />
 
-      <OrbitControls
-        ref={controls}
-        makeDefault
-        enableDamping
-        dampingFactor={0.075}
-        rotateSpeed={0.7}
-        zoomSpeed={0.7}
-        panSpeed={0.7}
-        screenSpacePanning={false}
-        minDistance={mode === "tour" ? 0.4 : 4}
-        maxDistance={mode === "tour" ? 30 : span * 2.4}
-        maxPolarAngle={Math.PI * 0.495}
-        enablePan={mode === "design"}
+      <HotspotRings
+        nodes={hotspotNodes}
+        activeStopId={activeStopId}
+        visible={mode === "tour" && placingDef === null}
+        onSelectNode={handleSelectHotspot}
+        onFloorTravel={handleFloorTravel}
+        floorElevation={floorElevation}
+        pulseTarget={pulseTarget}
       />
 
-      <CameraDirector
-        doc={doc}
-        mode={mode}
-        activeStopId={activeStopId}
-        reduceMotion={reduceMotion}
-        controls={controls as unknown as React.RefObject<OrbitHandle | null>}
-      />
+      {mode === "design" ? (
+        <>
+          <OrbitControls
+            ref={controls}
+            makeDefault
+            enableDamping
+            dampingFactor={0.075}
+            rotateSpeed={0.7}
+            zoomSpeed={0.7}
+            panSpeed={0.7}
+            screenSpacePanning={false}
+            minDistance={4}
+            maxDistance={span * 2.4}
+            maxPolarAngle={Math.PI * 0.495}
+            enablePan
+          />
+          <DesignCameraDirector
+            doc={doc}
+            active
+            reduceMotion={reduceMotion}
+            controls={controls as unknown as React.RefObject<OrbitHandle | null>}
+          />
+        </>
+      ) : (
+        <WalkController
+          enabled
+          colliders={colliders}
+          bounds={walkBounds}
+          floorElevation={floorElevation}
+          activeStop={activeStop}
+          glideRequest={glideRequest}
+          reduceMotion={reduceMotion}
+        />
+      )}
+
+      <PerfProbe active={debug} onSample={onPerfSample} />
     </>
   );
 }
 
+/* ── Root progressive viewport ─────────────────────────────────────────────── */
+
+const STAGE_LABEL: Record<LoadStage, string> = {
+  poster: "Preparing dusk preview",
+  geometry: "Loading architectural geometry",
+  textures: "Hydrating surface finishes",
+  ready: "Ready",
+};
+
 export default function StudioCanvas(props: StudioCanvasProps) {
-  const { doc, quality } = props;
-  const dpr: [number, number] = quality === "low" ? [1, 1.35] : [1, 2];
+  const { doc, qualityProfile, debug } = props;
+
+  const [loadStage, setLoadStage] = useState<LoadStage>("poster");
+  const [compiled, setCompiled] = useState<CompiledScene | null>(null);
+  const [textureProgress, setTextureProgress] = useState({ done: 0, total: 0 });
+  const [textureEpoch, setTextureEpoch] = useState(0);
+  const [perfMetrics, setPerfMetrics] = useState<PerfMetrics | null>(null);
+
+  // Dispose cached procedural materials on viewport unmount
+  useEffect(() => {
+    return () => {
+      disposeMaterials();
+    };
+  }, []);
+
+  // Stage 1 (poster) -> Stage 2 (geometry): yield a frame so the blurred poster paints first
+  useEffect(() => {
+    if (compiled) {
+      const next = compileScene(doc);
+      setCompiled(next);
+      return;
+    }
+
+    let cancelled = false;
+    const raf = window.requestAnimationFrame(() => {
+      if (cancelled) return;
+      const next = compileScene(doc);
+      setCompiled(next);
+      setLoadStage("geometry");
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc]);
+
+  // Stage 2 (geometry) -> Stage 3 (textures) -> Ready: progressive async CanvasTexture synthesis
+  useEffect(() => {
+    if (!compiled) return;
+    const controller = new AbortController();
+    const specs = compiled.geometries.map((g) => g.material);
+
+    setLoadStage((prev) => (prev === "poster" ? "geometry" : "textures"));
+
+    const timer = window.setTimeout(() => {
+      if (controller.signal.aborted) return;
+      void hydrateMaterialTextures(specs, {
+        size: qualityProfile.textureSize,
+        anisotropy: qualityProfile.anisotropy,
+        signal: controller.signal,
+        onProgress: (done, total) => {
+          if (controller.signal.aborted) return;
+          setTextureProgress({ done, total });
+        },
+      }).then(() => {
+        if (controller.signal.aborted) return;
+        setTextureEpoch((v) => v + 1);
+        setLoadStage("ready");
+      });
+    }, 32);
+
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [compiled, qualityProfile.textureSize, qualityProfile.anisotropy]);
+
+  const safeProfile = qualityProfile ?? QUALITY_PROFILES.medium;
+  const dpr = Math.min(2, Math.max(1, safeProfile.effectiveDpr || safeProfile.dprMax));
+  const shadowsEnabled = safeProfile.shadows && doc.lighting.shadows;
+  const posterVisible = loadStage === "poster" || !compiled;
 
   return (
-    <Canvas
-      className="h-full w-full"
-      shadows={doc.lighting.shadows}
-      dpr={dpr}
-      camera={{ fov: doc.camera.fov, near: 0.08, far: 600, position: [14, 12, 18] }}
-      gl={{
-        antialias: quality === "high",
-        powerPreference: "high-performance",
-        alpha: false,
-        preserveDrawingBuffer: false,
-      }}
-      onPointerMissed={() => props.onSelect(null)}
-    >
-      <SceneContents {...props} />
-    </Canvas>
+    <div className="relative h-full w-full overflow-hidden bg-[#10141A]">
+      {compiled ? (
+        <Canvas
+          className="h-full w-full"
+          shadows={shadowsEnabled}
+          dpr={dpr}
+          camera={{ fov: doc.camera.fov, near: 0.08, far: 600, position: [14, 12, 18] }}
+          gl={{
+            antialias: safeProfile.antialias,
+            powerPreference: "high-performance",
+            alpha: false,
+            preserveDrawingBuffer: false,
+          }}
+          onPointerMissed={() => {
+            if (props.mode === "design") props.onSelect(null);
+          }}
+        >
+          <SceneContents
+            doc={doc}
+            compiled={compiled}
+            mode={props.mode}
+            qualityProfile={safeProfile}
+            reduceMotion={props.reduceMotion}
+            selectedId={props.selectedId}
+            activeStopId={props.activeStopId}
+            stopTrigger={props.stopTrigger}
+            placingDef={props.placingDef}
+            debug={debug}
+            textureEpoch={textureEpoch}
+            onSelect={props.onSelect}
+            onPlace={props.onPlace}
+            onActiveStopChange={props.onActiveStopChange}
+            onPerfSample={setPerfMetrics}
+          />
+        </Canvas>
+      ) : null}
+
+      {/* Stage 1 blurred architectural dusk poster overlay */}
+      <div
+        aria-hidden={!posterVisible}
+        className={`pointer-events-none absolute inset-0 z-20 transition-opacity duration-500 ${
+          posterVisible ? "opacity-100" : "opacity-0"
+        }`}
+      >
+        <div
+          className="absolute inset-0 scale-105 blur-xl"
+          style={{
+            background:
+              "radial-gradient(circle at 68% 28%, rgba(169,129,76,0.34), transparent 45%), radial-gradient(circle at 26% 72%, rgba(47,76,70,0.42), transparent 52%), linear-gradient(155deg, #10141A 0%, #1d2229 52%, #12151a 100%)",
+          }}
+        />
+        <div className="absolute inset-x-0 bottom-24 flex flex-col items-center gap-2 px-4 text-center">
+          <span className="text-[10px] uppercase tracking-[0.26em] text-[#A9814C]">
+            {doc.name}
+          </span>
+          <p className="text-[12px] text-[#F6F3EC]">{STAGE_LABEL[loadStage]}</p>
+        </div>
+      </div>
+
+      {/* Clear progressive loading status indicator */}
+      {loadStage !== "ready" ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute left-1/2 top-3 z-25 flex -translate-x-1/2 items-center gap-2.5 rounded-[2px] border border-[#A9814C]/40 bg-[#10141A]/85 px-3 py-1.5 text-[9px] uppercase tracking-[0.18em] text-[#F6F3EC] backdrop-blur-md"
+        >
+          <span className="h-2 w-2 animate-pulse bg-[#A9814C]" aria-hidden />
+          <span>{STAGE_LABEL[loadStage]}</span>
+          {loadStage === "textures" && textureProgress.total > 0 ? (
+            <span className="num text-[#E7E0D2]/70">
+              {textureProgress.done}/{textureProgress.total}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {debug ? (
+        <DebugPanel
+          metrics={perfMetrics}
+          tier={safeProfile.tier}
+          dpr={dpr}
+          shadows={shadowsEnabled}
+          loadStage={loadStage}
+          textureProgress={textureProgress}
+        />
+      ) : null}
+    </div>
   );
 }

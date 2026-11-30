@@ -8,11 +8,19 @@ import { useSceneStore } from "@/store/useSceneStore";
 import { CATALOG_BY_ID } from "@/lib/engine/catalog";
 import { compileScene } from "@/lib/engine/compile";
 import { shapePoints, pointInPoly } from "@/lib/geo/polygon";
-import { paletteCommands } from "@/lib/scene/palette";
+import { paletteOf } from "@/lib/scene/palette";
 import { decodeScene, encodeScene, saveScene } from "@/lib/scene/persistence";
 import { uid } from "@/lib/scene/id";
+import {
+  QUALITY_PROFILES,
+  detectQualityTier,
+  probeBrowserCapabilities,
+  resolveQualityProfile,
+  type QualityOverride,
+  type QualityTier,
+} from "@/lib/engine/quality";
 import type { SceneCommand } from "@/lib/scene/commands";
-import type { Quality, StudioViewMode } from "./StudioCanvas";
+import type { StudioViewMode } from "./StudioCanvas";
 import { StudioTopBar } from "./TopBar";
 import { StudioCatalogPanel } from "./CatalogPanel";
 import { StudioInspector } from "./Inspector";
@@ -67,7 +75,6 @@ export function Studio() {
   const lastError = useSceneStore((state) => state.lastError);
   const load = useSceneStore((state) => state.load);
   const dispatch = useSceneStore((state) => state.dispatch);
-  const dispatchMany = useSceneStore((state) => state.dispatchMany);
   const undo = useSceneStore((state) => state.undo);
   const redo = useSceneStore((state) => state.redo);
   const select = useSceneStore((state) => state.select);
@@ -80,19 +87,30 @@ export function Studio() {
   const [mode, setMode] = useState<StudioViewMode>("design");
   const [placingDef, setPlacingDef] = useState<string | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
-  const [quality, setQuality] = useState<Quality>("high");
+  const [detectedTier, setDetectedTier] = useState<QualityTier>("medium");
+  const [qualityOverride, setQualityOverride] = useState<QualityOverride>("auto");
+  const [devicePixelRatio, setDevicePixelRatio] = useState(1);
+  const [debug, setDebug] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState(0);
   const [activeStopId, setActiveStopId] = useState<string | null>(null);
+  const [stopTrigger, setStopTrigger] = useState(0);
 
   useEffect(() => setMounted(true), []);
 
-  /* Device tier: the studio must stay smooth on a mid-range phone. */
+  /* Device tier + ?debug telemetry flag: keep mobile 3D smooth and cap DPR <= 2. */
   useEffect(() => {
-    const nav = navigator as Navigator & { deviceMemory?: number };
-    const low = (nav.deviceMemory ?? 8) <= 4 || navigator.hardwareConcurrency <= 4;
-    setQuality(low ? "low" : "high");
+    const caps = probeBrowserCapabilities();
+    setDetectedTier(detectQualityTier(caps));
+    setDevicePixelRatio(window.devicePixelRatio || 1);
+    const params = new URLSearchParams(window.location.search);
+    setDebug(params.has("debug") && params.get("debug") !== "0" && params.get("debug") !== "false");
   }, []);
+
+  const qualityProfile = useMemo(
+    () => resolveQualityProfile(qualityOverride, detectedTier, devicePixelRatio),
+    [qualityOverride, detectedTier, devicePixelRatio]
+  );
 
   /* A shared document arrives in the URL hash; nothing is uploaded. */
   useEffect(() => {
@@ -160,7 +178,7 @@ export function Studio() {
       const entry = CATALOG_BY_ID.get(def);
       const id = uid("obj");
       const ok = dispatch({
-        type: "object.add",
+        type: "placeObject",
         object: {
           id,
           def,
@@ -193,7 +211,7 @@ export function Studio() {
     const roomLevel = doc.levels.find((level) => level.rooms.some((room) => room.id === selectedId));
 
     if (object) {
-      dispatch({ type: "object.remove", id: object.id });
+      dispatch({ type: "deleteObject", id: object.id });
     } else if (roomLevel) {
       dispatch({ type: "room.remove", id: selectedId });
     } else if (stop) {
@@ -213,6 +231,7 @@ export function Studio() {
       const index = stops.findIndex((stop) => stop.id === activeStopId);
       const next = stops[(index + delta + stops.length) % stops.length];
       setActiveStopId(next.id);
+      setStopTrigger((v) => v + 1);
       select(next.id);
       // A camera stop is a place to stand; choosing one always enters Walk.
       setMode("tour");
@@ -222,12 +241,12 @@ export function Studio() {
 
   const applyPalette = useCallback(
     (paletteId: string) => {
-      const commands = paletteCommands(doc, paletteId);
-      if (dispatchMany(commands)) {
-        push({ title: "Palette applied", body: `${commands.length} surfaces updated`, kind: "success" });
+      if (dispatch({ type: "applyVariant", variantId: paletteId })) {
+        const palette = paletteOf(paletteId);
+        push({ title: "Palette applied", body: palette.label, kind: "success" });
       }
     },
-    [doc, dispatchMany, push]
+    [dispatch, push]
   );
 
   const toggleSite = useCallback(
@@ -358,13 +377,16 @@ export function Studio() {
             <StudioCanvas
               doc={doc}
               mode={mode}
-              quality={quality}
+              qualityProfile={qualityProfile}
               reduceMotion={reduceMotion}
               selectedId={selectedId}
               activeStopId={activeStopId}
+              stopTrigger={stopTrigger}
               placingDef={placingDef}
+              debug={debug}
               onSelect={select}
               onPlace={handlePlace}
+              onActiveStopChange={setActiveStopId}
             />
           ) : (
             <div className="grid h-full w-full place-items-center bg-[#151310]">
@@ -372,15 +394,40 @@ export function Studio() {
             </div>
           )}
 
-          {stats ? (
-            <div className="pointer-events-none absolute left-3 top-3 z-10 flex items-center gap-2 border border-hair bg-[#0a0a0a]/72 px-2 py-1 text-[9px] uppercase tracking-[0.14em] text-dim backdrop-blur">
-              <span className="num">{stats.buffers} buffers</span>
-              <span className="h-2.5 w-px bg-hair" aria-hidden />
-              <span className="num">{(stats.triangles / 1000).toFixed(0)}k tris</span>
-              <span className="hidden h-2.5 w-px bg-hair sm:block" aria-hidden />
-              <span className="num hidden sm:block">{stats.lights} lights</span>
-            </div>
-          ) : null}
+          <div className="absolute left-3 top-3 z-20 flex flex-wrap items-center gap-1.5">
+            {stats ? (
+              <div className="pointer-events-none flex items-center gap-2 border border-hair bg-[#0a0a0a]/72 px-2 py-1 text-[9px] uppercase tracking-[0.14em] text-dim backdrop-blur">
+                <span className="num">{stats.buffers} buffers</span>
+                <span className="h-2.5 w-px bg-hair" aria-hidden />
+                <span className="num">{(stats.triangles / 1000).toFixed(0)}k tris</span>
+                <span className="hidden h-2.5 w-px bg-hair sm:block" aria-hidden />
+                <span className="num hidden sm:block">{stats.lights} lights</span>
+              </div>
+            ) : null}
+
+            <label className="flex items-center gap-1.5 border border-hair bg-[#0a0a0a]/80 px-2 py-1 text-[9px] uppercase tracking-[0.14em] text-dim backdrop-blur">
+              <span className="hidden sm:inline">Quality</span>
+              <select
+                aria-label="Render quality"
+                value={qualityOverride}
+                onChange={(event) => setQualityOverride(event.target.value as QualityOverride)}
+                className="bg-transparent text-[9px] uppercase tracking-[0.14em] text-bone focus:outline-none"
+              >
+                <option value="auto" className="bg-[#10141A] text-[#F6F3EC]">
+                  Auto ({QUALITY_PROFILES[detectedTier].label})
+                </option>
+                <option value="low" className="bg-[#10141A] text-[#F6F3EC]">
+                  Low
+                </option>
+                <option value="medium" className="bg-[#10141A] text-[#F6F3EC]">
+                  Medium
+                </option>
+                <option value="high" className="bg-[#10141A] text-[#F6F3EC]">
+                  High
+                </option>
+              </select>
+            </label>
+          </div>
 
           <div className="absolute right-3 top-3 z-20 flex gap-1.5 lg:hidden">
             <button
@@ -419,12 +466,21 @@ export function Studio() {
             </div>
           ) : null}
 
+          {mode === "tour" && !placingLabel ? (
+            <div className="pointer-events-none absolute inset-x-0 bottom-[104px] z-20 flex justify-center px-3 sm:bottom-[68px]">
+              <p className="border border-hair bg-[#10141A]/80 px-2.5 py-1 text-[9px] uppercase tracking-[0.16em] text-[#E7E0D2]/80 backdrop-blur">
+                Drag to look · WASD or tap floor rings to walk
+              </p>
+            </div>
+          ) : null}
+
           <StudioCameraBar
             stops={doc.camera.stops}
             activeStopId={activeStopId}
             mode={mode}
             onStop={(id) => {
               setActiveStopId(id);
+              setStopTrigger((v) => v + 1);
               select(id);
               setMode("tour");
             }}

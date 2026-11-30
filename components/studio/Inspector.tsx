@@ -218,9 +218,9 @@ function ObjectInspector({
             hint="m"
             onCommit={(x) =>
               onDispatch({
-                type: "object.update",
+                type: "moveObject",
                 id: object.id,
-                patch: { position: [x, object.position[1], object.position[2]] },
+                position: [x, object.position[1], object.position[2]],
               })
             }
           />
@@ -231,9 +231,9 @@ function ObjectInspector({
             hint="m"
             onCommit={(z) =>
               onDispatch({
-                type: "object.update",
+                type: "moveObject",
                 id: object.id,
-                patch: { position: [object.position[0], object.position[1], z] },
+                position: [object.position[0], object.position[1], z],
               })
             }
           />
@@ -244,9 +244,9 @@ function ObjectInspector({
             hint="m"
             onCommit={(y) =>
               onDispatch({
-                type: "object.update",
+                type: "moveObject",
                 id: object.id,
-                patch: { position: [object.position[0], y, object.position[2]] },
+                position: [object.position[0], y, object.position[2]],
               })
             }
           />
@@ -257,9 +257,9 @@ function ObjectInspector({
             hint="°"
             onCommit={(degrees) =>
               onDispatch({
-                type: "object.update",
+                type: "rotateObject",
                 id: object.id,
-                patch: { rotation: (degrees * Math.PI) / 180 },
+                rotation: (degrees * Math.PI) / 180,
               })
             }
           />
@@ -290,9 +290,8 @@ function ObjectInspector({
           groups={materialGroups(object.materials.primary ?? entry?.primary)}
           onCommit={(primary) =>
             onDispatch({
-              type: "object.update",
-              id: object.id,
-              patch: { materials: { ...object.materials, primary } },
+              type: "setMaterial",
+              target: { kind: "object", id: object.id, slot: "primary", materialId: primary },
             })
           }
         />
@@ -302,9 +301,8 @@ function ObjectInspector({
           groups={materialGroups(object.materials.accent ?? entry?.accent)}
           onCommit={(accent) =>
             onDispatch({
-              type: "object.update",
-              id: object.id,
-              patch: { materials: { ...object.materials, accent } },
+              type: "setMaterial",
+              target: { kind: "object", id: object.id, slot: "accent", materialId: accent },
             })
           }
         />
@@ -340,7 +338,7 @@ function ObjectInspector({
         <DestructiveButton
           label="Delete object"
           onConfirm={() => {
-            onDispatch({ type: "object.remove", id: object.id });
+            onDispatch({ type: "deleteObject", id: object.id });
             onSelect(null);
           }}
         />
@@ -406,19 +404,25 @@ function RoomInspector({
           label="Floor"
           value={floorMaterial}
           groups={materialGroups(floorMaterial)}
-          onCommit={(material) => onDispatch({ type: "room.update", id, patch: { floorMaterial: material } })}
+          onCommit={(material) =>
+            onDispatch({ type: "setMaterial", target: { kind: "room", id, surface: "floor", materialId: material } })
+          }
         />
         <SelectField
           label="Walls"
           value={wallMaterial}
           groups={materialGroups(wallMaterial)}
-          onCommit={(material) => onDispatch({ type: "room.update", id, patch: { wallMaterial: material } })}
+          onCommit={(material) =>
+            onDispatch({ type: "setMaterial", target: { kind: "room", id, surface: "wall", materialId: material } })
+          }
         />
         <SelectField
           label="Ceiling"
           value={ceilingMaterial}
           groups={materialGroups(ceilingMaterial)}
-          onCommit={(material) => onDispatch({ type: "room.update", id, patch: { ceilingMaterial: material } })}
+          onCommit={(material) =>
+            onDispatch({ type: "setMaterial", target: { kind: "room", id, surface: "ceiling", materialId: material } })
+          }
         />
       </Section>
 

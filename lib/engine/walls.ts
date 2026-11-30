@@ -1,4 +1,4 @@
-import type { Level, Opening, Vec2 } from "@/lib/schema/scene";
+import type { Level, Opening, Vec2, Wall } from "@/lib/schema/scene";
 import { shapePoints, polyEdges, pointInPoly, type Poly } from "@/lib/geo/polygon";
 
 /**
@@ -104,8 +104,8 @@ function lineKey(angle: number, offset: number) {
   return `${Math.round((angle * 180) / 0.5)}|${Math.round(offset * 100)}`;
 }
 
-/** One candidate per room edge, including the storey it belongs to. */
-export function wallCandidates(level: Level): Candidate[] {
+/** One candidate per room edge (plus any authored standalone walls) for a storey. */
+export function wallCandidates(level: Level, explicitWalls: Wall[] = []): Candidate[] {
   const out: Candidate[] = [];
   for (const room of level.rooms) {
     if (room.wallThickness <= 0) continue;
@@ -135,6 +135,30 @@ export function wallCandidates(level: Level): Candidate[] {
       });
       void angle;
     }
+  }
+  for (const wall of explicitWalls) {
+    if (wall.levelId !== level.id || wall.thickness <= 0) continue;
+    const dx = wall.end[0] - wall.start[0];
+    const dz = wall.end[1] - wall.start[1];
+    const length = Math.hypot(dx, dz);
+    if (length < 0.05) continue;
+    const { ux, uz } = canonicalize([dx / length, dz / length]);
+    const t0 = wall.start[0] * ux + wall.start[1] * uz;
+    const t1 = wall.end[0] * ux + wall.end[1] * uz;
+    out.push({
+      ux,
+      uz,
+      offset: wall.start[0] * -uz + wall.start[1] * ux,
+      u0: Math.min(t0, t1),
+      u1: Math.max(t0, t1),
+      outward: 1,
+      thickness: wall.thickness,
+      base: level.elevation,
+      top: level.elevation + wall.height,
+      roomId: wall.roomId ?? wall.id,
+      levelId: level.id,
+      interior: wall.interior,
+    });
   }
   return out;
 }

@@ -680,7 +680,7 @@ export function buildLevel(asm: Assembler, doc: SceneDocument, level: Level, isT
       );
   }
 
-  const runs = mergeRuns(wallCandidates(level));
+  const runs = mergeRuns(wallCandidates(level, doc.walls));
   classifyRuns(runs, outlines);
   const build = placeOpenings(
     runs,
@@ -690,7 +690,11 @@ export function buildLevel(asm: Assembler, doc: SceneDocument, level: Level, isT
 
   for (const run of runs) {
     const room = level.rooms.find((r) => r.id === run.roomId);
-    const finish = run.kind === "exterior" ? doc.site.exterior.facade : room?.wallMaterial || doc.site.exterior.facade;
+    const explicitWall = doc.walls.find((w) => w.id === run.roomId);
+    const finish =
+      run.kind === "exterior"
+        ? doc.site.exterior.facade
+        : room?.wallMaterial ?? explicitWall?.material ?? doc.site.exterior.facade;
     for (const piece of runPieces(run)) asm.alongRun(run, finish, piece.u0, piece.u1, piece.y0, piece.y1, 0, run.thickness, run.id);
 
     // A shadow reveal at the floor line on the public face of the building.

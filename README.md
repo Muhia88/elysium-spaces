@@ -1,35 +1,54 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
-</div>
+# Elysium Spaces
 
-# Run and deploy your AI Studio app
+Walk through a property before it is built. Elysium Spaces turns a residence into a single serialisable `SceneDocument` that drives a browser-native 3D tour, a design studio, share links, and server-side AI tools.
 
-This contains everything you need to run your app locally.
+## Local Setup
 
-View your app in AI Studio: https://ai.studio/apps/9a8c151a-06af-45e4-8883-de53b3df280e
-
-## Run Locally
-
-**Prerequisites:**  Node.js
-
+**Prerequisites:** Node.js 20+ (tested on Node 22) and npm.
 
 1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+   ```bash
+   npm install
+   ```
+2. Copy `.env.example` to `.env.local` and configure any optional server keys:
+   ```bash
+   cp .env.example .env.local
+   ```
+3. Start the development server on port 3000:
+   ```bash
+   npm run dev
+   ```
+4. Open `http://localhost:3000` for the overview or `http://localhost:3000/studio` for the 3D Studio.
 
-## Assets and licences
+## Scripts
 
-Every surface in the Studio is generated in the browser at build time: geometry
-is produced from the scene document by `lib/engine/`, and colour, roughness and
-normal maps are painted into offscreen canvases by `lib/materials/lab.ts`. No
-third-party furniture models, scans or texture files are shipped, and no brand
-names or logos appear in scene data, catalogue labels or listing copy.
+| Script | Command | Purpose |
+|---|---|---|
+| `npm run dev` | `next dev -p 3000 -H 0.0.0.0` | Start Next.js dev server on port 3000 |
+| `npm run build` | `next build` | Create production standalone build |
+| `npm start` | `next start` | Run production server |
+| `npm run lint` | `eslint .` | Run ESLint 9 flat config (`eslint.config.mjs`) |
+| `npm run typecheck` | `tsc --noEmit` | Run strict TypeScript typechecking |
+| `npm test` | `vitest run` | Run Vitest unit tests |
 
-The material names in `lib/materials/library.ts` (for example "Calacatta gold
-marble") describe a finish, not a supplier. If a real, licensed asset is ever
-added, record it here with its source, licence and attribution requirement
-before it is referenced from `lib/materials/library.ts` or `lib/engine/catalog.ts`.
+## Environment Variables
 
-JavaScript dependencies and their licences live in `package-lock.json`.
+See `.env.example` for the complete list:
+
+- `GEMINI_API_KEY` *(server-only, optional)* — Used by `/api/reconstruct` (`gemini-2.5-flash`) for photograph-to-plan reading. Never shipped to the client bundle.
+- `NEXT_PUBLIC_APP_URL` *(public, optional)* — Canonical origin for `metadataBase` in `app/layout.tsx` (defaults to `https://elysiumspaces.com`).
+- `EXPLABS_API_KEY` *(server-only, legacy)* — Used only by the prototype `/api/experiential` test route.
+
+## Architecture Notes
+
+- **Single Document (`lib/schema/scene.ts`):** `SceneDocument` (Zod-validated, units in metres, Y-up, plan in XZ) is the sole source of truth for rooms, openings, parametric features, objects, site, lighting, and camera stops.
+- **Command Layer (`lib/scene/commands.ts` & `store/useSceneStore.ts`):** Every edit is validated via `parseCommand` and executed through `applyCommand`. The Zustand store holds up to 100 undo/redo history steps and supports atomic multi-command batches (`dispatchMany`).
+- **Procedural 3D Compiler (`lib/engine/`):** `compileScene` converts a `SceneDocument` into merged, material-bucketed `THREE.BufferGeometry` buffers with world-space planar UVs (`lib/engine/mesh.ts`), parametric wall/opening extraction (`lib/engine/walls.ts`), and procedural furniture generators (`lib/engine/catalog.ts`).
+- **Procedural PBR Materials (`lib/materials/`):** `lab.ts` generates seamless 512×512 colour, roughness, and normal maps on offscreen canvases from deterministic noise fields (`library.ts`).
+- **Persistence (`lib/scene/persistence.ts`):** Scenes save locally in IndexedDB (`idb-keyval`) and encode into URL `#doc=` share fragments (`lz-string`).
+
+## Assets & Licences
+
+Every surface and object in the Studio is generated in the browser at runtime: geometry is produced from the scene document by `lib/engine/`, and colour, roughness, and normal maps are painted into offscreen canvases by `lib/materials/lab.ts`. No third-party 3D models, scans, or texture files are shipped.
+
+Material names in `lib/materials/library.ts` (for example `"Calacatta gold marble"`) describe a finish, not a supplier. Any future third-party asset must have its commercial licence recorded here before being referenced. JavaScript dependency licences are recorded in `package-lock.json`.
