@@ -8,3 +8,5 @@ coverage/
 !.env.example
 .vercel/
 .aider*
+test-results/
+playwright-report/

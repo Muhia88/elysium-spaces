@@ -88,6 +88,13 @@ export function probeBrowserCapabilities(): DeviceCapabilityProbe {
         (canvas.getContext("webgl2", { failIfMajorPerformanceCaveat: false }) as WebGL2RenderingContext | null) ??
         (canvas.getContext("webgl", { failIfMajorPerformanceCaveat: false }) as WebGLRenderingContext | null);
       isSoftwareGl = isSoftwareWebGL(gl);
+      if (!isSoftwareGl && gl) {
+        const probeCanvas = document.createElement("canvas");
+        const fastGl =
+          probeCanvas.getContext("webgl2", { failIfMajorPerformanceCaveat: true }) ??
+          probeCanvas.getContext("webgl", { failIfMajorPerformanceCaveat: true });
+        if (!fastGl) isSoftwareGl = true;
+      }
     } catch {
       isSoftwareGl = false;
     }

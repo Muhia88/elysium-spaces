@@ -19,6 +19,20 @@ export type WalkGlideRequest = {
   position: Vec3;
   look?: Vec3;
   preserveOrientation?: boolean;
+  durationMs?: number;
+};
+
+export type WalkInitialPose = {
+  position: Vec3;
+  look?: Vec3;
+  yaw?: number;
+  pitch?: number;
+};
+
+export type WalkPoseSnapshot = {
+  position: Vec3;
+  yaw: number;
+  pitch: number;
 };
 
 type WalkControllerProps = {
@@ -29,10 +43,23 @@ type WalkControllerProps = {
   activeStop: CameraStop | null;
   glideRequest: WalkGlideRequest | null;
   reduceMotion: boolean;
+  /** Optional starting pose before gliding to activeStop (or holding when suppressInitialStopGlide is true). */
+  initialPose?: WalkInitialPose | null;
+  /** Duration in ms for the initial glide from initialPose to activeStop (e.g. 2400 ms). */
+  openingGlideDurationMs?: number;
+  /** When true, holds initialPose on mount instead of gliding to activeStop (used for shared position links). */
+  suppressInitialStopGlide?: boolean;
+  /** Incrementing this counter immediately snaps an active glide to its destination. */
+  skipGlideSignal?: number;
+  /** Notifies parent when a glide starts or finishes/skips. */
+  onGlideActiveChange?: (active: boolean) => void;
+  /** Zero-GC mutable snapshot updated every frame for Share links and tests. */
+  poseRef?: React.MutableRefObject<WalkPoseSnapshot | null>;
 };
 
 type GlideState = {
   active: boolean;
+  isOpening: boolean;
   startMs: number;
   durationMs: number;
   fromPos: THREE.Vector3;
@@ -70,6 +97,12 @@ export function WalkController({
   activeStop,
   glideRequest,
   reduceMotion,
+  initialPose = null,
+  openingGlideDurationMs,
+  suppressInitialStopGlide = false,
+  skipGlideSignal = 0,
+  onGlideActiveChange,
+  poseRef,
 }: WalkControllerProps) {
   const camera = useThree((state) => state.camera);
   const gl = useThree((state) => state.gl);
@@ -88,6 +121,7 @@ export function WalkController({
 
   const glideRef = useRef<GlideState>({
     active: false,
+    isOpening: false,
     startMs: 0,
     durationMs: GLIDE_DURATION_MS,
     fromPos: new THREE.Vector3(),
@@ -110,8 +144,47 @@ export function WalkController({
   boundsRef.current = bounds;
   const activeStopRef = useRef(activeStop);
   activeStopRef.current = activeStop;
+  const onGlideActiveChangeRef = useRef(onGlideActiveChange);
+  onGlideActiveChangeRef.current = onGlideActiveChange;
 
-  const startGlide = (targetPos: Vec3, targetLook?: Vec3, preserveOrientation = false) => {
+  const syncPoseSnapshot = () => {
+    if (!poseRef) return;
+    if (!poseRef.current) {
+      poseRef.current = {
+        position: [camera.position.x, camera.position.y, camera.position.z],
+        yaw: yawRef.current,
+        pitch: pitchRef.current,
+      };
+    } else {
+      poseRef.current.position[0] = camera.position.x;
+      poseRef.current.position[1] = camera.position.y;
+      poseRef.current.position[2] = camera.position.z;
+      poseRef.current.yaw = yawRef.current;
+      poseRef.current.pitch = pitchRef.current;
+    }
+  };
+
+  const snapActiveGlideToEnd = () => {
+    const g = glideRef.current;
+    if (!g.active) return;
+    camera.position.copy(g.toPos);
+    yawRef.current = g.toYaw;
+    pitchRef.current = g.toPitch;
+    eulerRef.current.set(pitchRef.current, yawRef.current, 0, "YXZ");
+    camera.quaternion.setFromEuler(eulerRef.current);
+    g.active = false;
+    g.isOpening = false;
+    syncPoseSnapshot();
+    onGlideActiveChangeRef.current?.(false);
+  };
+
+  const startGlide = (
+    targetPos: Vec3,
+    targetLook?: Vec3,
+    preserveOrientation = false,
+    durationMs = GLIDE_DURATION_MS,
+    isOpening = false
+  ) => {
     const isAerial = targetPos[1] > floorElevation + 3.2;
     const clampedXZ = isAerial
       ? [targetPos[0], targetPos[2]]
@@ -134,6 +207,9 @@ export function WalkController({
       eulerRef.current.set(pitchRef.current, yawRef.current, 0, "YXZ");
       camera.quaternion.setFromEuler(eulerRef.current);
       glideRef.current.active = false;
+      glideRef.current.isOpening = false;
+      syncPoseSnapshot();
+      onGlideActiveChangeRef.current?.(false);
       return;
     }
 
@@ -145,8 +221,10 @@ export function WalkController({
     g.fromPitch = pitchRef.current;
     g.toPitch = nextPitch;
     g.startMs = performance.now();
-    g.durationMs = GLIDE_DURATION_MS;
+    g.durationMs = Math.max(16, durationMs);
+    g.isOpening = isOpening;
     g.active = true;
+    onGlideActiveChangeRef.current?.(true);
   };
 
   // Sync camera to active stop on entering Walk mode or switching stops
@@ -157,24 +235,60 @@ export function WalkController({
     if (!enabled) {
       wasEnabledRef.current = false;
       glideRef.current.active = false;
+      glideRef.current.isOpening = false;
+      onGlideActiveChangeRef.current?.(false);
       return;
     }
     const entering = !wasEnabledRef.current;
     wasEnabledRef.current = true;
 
+    if (entering && initialPose) {
+      camera.position.set(initialPose.position[0], initialPose.position[1], initialPose.position[2]);
+      if (typeof initialPose.yaw === "number" && typeof initialPose.pitch === "number") {
+        yawRef.current = initialPose.yaw;
+        pitchRef.current = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, initialPose.pitch));
+      } else if (initialPose.look) {
+        const angles = yawPitchFromLook(initialPose.position, initialPose.look);
+        yawRef.current = angles.yaw;
+        pitchRef.current = angles.pitch;
+      }
+      eulerRef.current.set(pitchRef.current, yawRef.current, 0, "YXZ");
+      camera.quaternion.setFromEuler(eulerRef.current);
+      syncPoseSnapshot();
+
+      if (suppressInitialStopGlide) {
+        lastStopIdRef.current = activeStopRef.current?.id ?? null;
+        glideRef.current.active = false;
+        glideRef.current.isOpening = false;
+        onGlideActiveChangeRef.current?.(false);
+        return;
+      }
+    }
+
     const stop = activeStopRef.current;
     if (stop && (entering || lastStopIdRef.current !== stop.id)) {
       lastStopIdRef.current = stop.id;
       // Snapshot current camera orientation on entry so glide is seamless
-      if (entering) {
+      if (entering && !initialPose) {
         eulerRef.current.setFromQuaternion(camera.quaternion, "YXZ");
         yawRef.current = eulerRef.current.y;
         pitchRef.current = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, eulerRef.current.x));
       }
-      startGlide(stop.position, stop.look, false);
+      const duration = entering && openingGlideDurationMs ? openingGlideDurationMs : GLIDE_DURATION_MS;
+      const isOpening = Boolean(entering && openingGlideDurationMs);
+      startGlide(stop.position, stop.look, false, duration, isOpening);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, activeStop?.id]);
+
+  // Snap active glide immediately when skipGlideSignal increments (tap/key skip during opening glide)
+  const lastSkipSignalRef = useRef(skipGlideSignal);
+  useEffect(() => {
+    if (skipGlideSignal === lastSkipSignalRef.current) return;
+    lastSkipSignalRef.current = skipGlideSignal;
+    snapActiveGlideToEnd();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [skipGlideSignal]);
 
   // Trigger 700 ms glide when user taps a hotspot ring or floor target
   const lastRequestIdRef = useRef<number>(-1);
@@ -182,7 +296,13 @@ export function WalkController({
     if (!enabled || !glideRequest) return;
     if (glideRequest.id === lastRequestIdRef.current) return;
     lastRequestIdRef.current = glideRequest.id;
-    startGlide(glideRequest.position, glideRequest.look, glideRequest.preserveOrientation ?? false);
+    startGlide(
+      glideRequest.position,
+      glideRequest.look,
+      glideRequest.preserveOrientation ?? false,
+      glideRequest.durationMs ?? GLIDE_DURATION_MS,
+      false
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, glideRequest]);
 
@@ -290,7 +410,14 @@ export function WalkController({
     const strafeInput = (keys["KeyD"] ? 1 : 0) - (keys["KeyA"] ? 1 : 0);
 
     if (fwdInput !== 0 || strafeInput !== 0) {
-      glideRef.current.active = false;
+      if (glideRef.current.active) {
+        if (glideRef.current.isOpening) {
+          snapActiveGlideToEnd();
+        } else {
+          glideRef.current.active = false;
+          onGlideActiveChangeRef.current?.(false);
+        }
+      }
       const yaw = yawRef.current;
       forwardRef.current.set(-Math.sin(yaw), 0, -Math.cos(yaw));
       rightRef.current.set(Math.cos(yaw), 0, -Math.sin(yaw));
@@ -321,6 +448,8 @@ export function WalkController({
         yawRef.current = g.toYaw;
         pitchRef.current = g.toPitch;
         g.active = false;
+        g.isOpening = false;
+        onGlideActiveChangeRef.current?.(false);
       }
     } else if (camera.position.y <= floorElevation + 3.2) {
       // Hold eye height strictly at 1.6 m while walking
@@ -329,6 +458,7 @@ export function WalkController({
 
     eulerRef.current.set(pitchRef.current, yawRef.current, 0, "YXZ");
     camera.quaternion.setFromEuler(eulerRef.current);
+    syncPoseSnapshot();
   });
 
   return null;

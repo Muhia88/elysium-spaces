@@ -4,6 +4,7 @@ import { classifyRuns, mergeRuns, placeOpenings, runPieces, runPoint, wallCandid
 
 export const WALK_EYE_HEIGHT = 1.6;
 export const GLIDE_DURATION_MS = 700;
+export const OPENING_GLIDE_DURATION_MS = 2400;
 export const CROSSFADE_DURATION_MS = 400;
 export const WALK_PLAYER_RADIUS = 0.32;
 
@@ -260,3 +261,30 @@ export function yawPitchFromLook(eye: Vec3, target: Vec3): { yaw: number; pitch:
   const pitch = Math.max(-1.3, Math.min(1.3, Math.atan2(dy, horiz)));
   return { yaw, pitch };
 }
+
+/** Resolve the front-door / entry walk stop for opening a tour. */
+export function resolveEntryStop(doc: SceneDocument) {
+  const stops = doc.camera.stops;
+  if (stops.length === 0) return null;
+  const preferred = doc.camera.start
+    ? stops.find((s) => s.id === doc.camera.start && s.kind !== "aerial")
+    : undefined;
+  return preferred ?? stops.find((s) => s.kind !== "aerial") ?? stops[0];
+}
+
+/** Resolve or synthesize an elevated aerial vantage for the opening 2.4 s glide. */
+export function computeOpeningAerialPose(doc: SceneDocument): { position: Vec3; look: Vec3 } {
+  const aerial = doc.camera.stops.find((s) => s.kind === "aerial");
+  if (aerial) {
+    return { position: aerial.position, look: aerial.look };
+  }
+  const entry = resolveEntryStop(doc);
+  if (entry) {
+    return {
+      position: [entry.position[0] + 14, 14, entry.position[2] + 12],
+      look: entry.look,
+    };
+  }
+  return { position: [12, 14, 14], look: [0, 0.8, 0] };
+}
+
